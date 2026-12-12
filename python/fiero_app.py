@@ -45,6 +45,7 @@ import obd
 import cable_check
 import checks
 import compare
+import gauges
 import history
 import report
 import stall_capture
@@ -284,6 +285,9 @@ class App:
         self.banner.pack(fill="x")
         self.ecm_status = ttk.Label(self.dash, font=("Helvetica", 13), wraplength=950)
         self.ecm_status.pack(fill="x", pady=(2, 8))
+        self.gauge_var = tk.BooleanVar(value=self.settings().get("gauges", True))
+        ttk.Checkbutton(self.dash, text="Round gauges", variable=self.gauge_var,
+                        command=self.toggle_gauges).pack(anchor="e")
         self.tile_frame = ttk.Frame(self.dash)
         self.tile_frame.pack(fill="both", expand=True)
 
@@ -761,6 +765,9 @@ class App:
             tile = self.tiles.get(name)
             if not tile:
                 continue
+            if "gauge" in tile:
+                tile["gauge"].set(value)
+                continue
             tile["value"].configure(text=al.fmt_value(value, p))
             rng = p.get("range")
             if rng and value is not None and rng[1] > rng[0]:
@@ -832,11 +839,55 @@ class App:
             return f"normal {normals.range_text(nkey)} · {normals.get(nkey).get('short', '')}"
         return None
 
+    def normal_range(self, p):
+        """(low, high) numbers of the vehicle's normal range for a reading, or None."""
+        if p["name"] == vacuum.NAME:
+            return vacuum.NORMAL_IDLE_INHG
+        if self.definition.get("type") == "obd2":
+            n = obd_analysis.normal(self.vehicle_profile(), p.get("signal"))
+        else:
+            key = normals.DASHBOARD.get(p["name"])
+            n = normals.get(key) if key and p.get("offset") is not None else None
+        if n and (n.get("low") is not None or n.get("high") is not None):
+            return n.get("low"), n.get("high")
+        return None
+
+    def tile_text(self, name):
+        """The value a dashboard tile or gauge is showing ("--" if none)."""
+        t = self.tiles.get(name)
+        if not t:
+            return "--"
+        if "gauge" in t:
+            g = t["gauge"]
+            return g.canvas.itemcget(g.value_text, "text")
+        return t["value"].cget("text")
+
+    def toggle_gauges(self):
+        self.save_settings(gauges=self.gauge_var.get())
+        self.build_tiles()
+
+    def build_gauges(self, params):
+        n = len(params)
+        size = 200 if n <= 8 else 170 if n <= 12 else 140
+        cols = max(3, min(7, (self.tile_frame.winfo_width() or 1100) // (size + 16)))
+        colors = {"bg": "#ffffff", "ink": INK, "muted": "#6b7580", "track": "#dde2e8",
+                  "good": "#58b67d", "needle": "#c0392b"}
+        for i, p in enumerate(params):
+            g = gauges.Gauge(self.tile_frame, tk, p["name"], p["units"], p["range"][0], p["range"][1],
+                             self.normal_range(p), p.get("decimals", 1), colors, size)
+            g.canvas.grid(row=i // cols, column=i % cols, padx=8, pady=8)
+            self.tiles[p["name"]] = {"gauge": g}
+
     def build_tiles(self):
         for w in self.tile_frame.winfo_children():
             w.destroy()
+        for c in range(8):
+            self.tile_frame.columnconfigure(c, weight=0)
         self.tiles = {}
         params = [p for p in self.definition["parameters"] if p.get("range")]
+        if getattr(self, "gauge_var", None) is not None and self.gauge_var.get():
+            self.build_gauges(params)
+            params = []
         cols = 5 if len(params) > 13 else 4
         for i, p in enumerate(params):
             box = ttk.LabelFrame(self.tile_frame, text=p["name"], padding=(10, 4))
@@ -2857,8 +2908,7 @@ def self_test(root, app, seconds=4.0):
         root.after(int(seconds * 1000), finish)
 
     def finish():
-        rpm = app.tiles.get("Engine RPM")
-        shown = rpm["value"].cget("text") if rpm else "--"
+        shown = app.tile_text("Engine RPM")
         csv_path = app.recording[4]
         app.toggle_record()
         with open(csv_path, encoding="utf-8") as f:
@@ -2916,8 +2966,7 @@ def self_test(root, app, seconds=4.0):
         root.after(3000, finish_obd)
 
     def finish_obd():
-        rpm = app.tiles.get("Engine RPM")
-        shown = rpm["value"].cget("text") if rpm else "--"
+        shown = app.tile_text("Engine RPM")
         codes = app.codes_text.get("1.0", "end")
         obd_ok = shown not in ("--", "") and "P0171" in codes and "Readiness monitors" in codes
         h = app.agent_handlers()
